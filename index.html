@@ -1,44 +1,28 @@
 <!DOCTYPE html>
 <html>
 <head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cricket Auction</title>
 <style>
-body {
-  font-family: Arial;
-  background: #101827;
-  color: white;
-  padding: 20px;
-}
-h1 { color: #facc15; }
-section {
-  background: #1e293b;
-  padding: 20px;
-  margin: 15px 0;
-  border-radius: 12px;
-}
-input, select, button {
-  padding: 10px;
-  margin: 5px;
-  border-radius: 6px;
-  border: none;
-}
-button {
-  background: #22c55e;
-  cursor: pointer;
-  font-weight: bold;
-}
+body{background:#101827;color:white;font-family:Arial;padding:15px}
+h1,h2{color:gold}
+section{background:#1e293b;padding:15px;margin:15px 0;border-radius:12px}
+input,select,button{padding:10px;margin:5px;border-radius:6px;border:0;max-width:90%}
+button{background:#22c55e;font-weight:bold;cursor:pointer}
 </style>
 </head>
 <body>
-
 <h1>🏏 Cricket Auction</h1>
 
 <section>
 <h2>Team Registration</h2>
 <input id="team" placeholder="Team Name">
+<input id="owner" placeholder="Owner Name">
+<input id="icon1" placeholder="Iconic Player 1">
+<input id="icon2" placeholder="Iconic Player 2">
 <input id="purse" type="number" placeholder="Purse">
 <button onclick="addTeam()">Add Team</button>
-<div id="teams"></div>
+<div id="teamList"></div>
 </section>
 
 <section>
@@ -51,113 +35,110 @@ button {
 <section>
 <h2>Live Auction</h2>
 <select id="players"></select>
-<select id="bidTeam"></select>
+<select id="teams"></select>
 <input id="bid" type="number" placeholder="Bid Amount">
-<button onclick="placeBid()">Bid</button>
-
+<button onclick="placeBid()">Place Bid</button>
 <h2 id="current">Current Bid: 0</h2>
-
 <button onclick="sell()">SOLD</button>
 <button onclick="unsold()">UNSOLD</button>
 </section>
 
 <section>
-<h2>Final Results</h2>
+<h2>Results</h2>
 <div id="results"></div>
 </section>
 
 <script>
-let teams = [];
-let players = [];
-let results = [];
-let highest = 0;
-let winner = -1;
+const el=id=>document.getElementById(id);
+const val=id=>el(id).value.trim();
 
-function addTeam() {
-  let name = document.getElementById("team").value;
-  let purse = Number(document.getElementById("purse").value);
-  if (!name || purse <= 0) return;
+let data=JSON.parse(localStorage.getItem("auction")||'{"teams":[],"players":[],"results":[]}');
+let highest=0,winner=-1,active=-1;
 
-  teams.push({name, purse});
-  refresh();
+function save(){
+localStorage.setItem("auction",JSON.stringify(data));
 }
 
-function addPlayer() {
-  let name = document.getElementById("player").value;
-  let base = Number(document.getElementById("base").value);
-  if (!name || base <= 0) return;
-
-  players.push({name, base});
-  refresh();
+function addTeam(){
+let name=val("team"),owner=val("owner"),
+a=val("icon1"),b=val("icon2"),purse=Number(val("purse"));
+if(!name||!owner||!a||!b||!Number.isFinite(purse)||purse<=0)
+return alert("Fill all details");
+data.teams.push({name,purse,squad:[owner,a,b]});
+["team","owner","icon1","icon2","purse"].forEach(id=>el(id).value="");
+save();render();
 }
 
-function refresh() {
-  document.getElementById("teams").innerHTML =
-    teams.map(t => <p>${t.name}: ${t.purse}</p>).join("");
-
-  document.getElementById("bidTeam").innerHTML =
-    teams.map((t,i) =>
-      <option value="${i}">${t.name}</option>
-    ).join("");
-
-  document.getElementById("players").innerHTML =
-    players.map((p,i) =>
-      <option value="${i}">${p.name} - ${p.base}</option>
-    ).join("");
+function addPlayer(){
+let name=val("player"),base=Number(val("base"));
+if(!name||!Number.isFinite(base)||base<=0)return alert("Enter valid details");
+data.players.push({name,base});
+el("player").value="";el("base").value="";
+save();render();
 }
 
-function placeBid() {
-  let p = players[document.getElementById("players").value];
-  let i = Number(document.getElementById("bidTeam").value);
-  let amount = Number(document.getElementById("bid").value);
+function render(){
+el("players").replaceChildren();
+el("teams").replaceChildren();
+el("teamList").replaceChildren();
+el("results").replaceChildren();
 
-  if (!p || !teams[i]) return;
-  if (amount < p.base || amount <= highest ||
-      amount > teams[i].purse) {
-    alert("Invalid Bid");
-    return;
-  }
-
-  highest = amount;
-  winner = i;
-
-  document.getElementById("current").textContent =
-    "Current Bid: " + highest + " - " + teams[i].name;
+data.players.forEach((p,i)=>el("players").add(new Option(p.name+" - ₹"+p.base,i)));
+data.teams.forEach((t,i)=>{
+el("teams").add(new Option(t.name,i));
+let p=document.createElement("p");
+p.textContent=t.name+" | ₹"+t.purse+" | "+t.squad.length+"/12 | "+t.squad.join(", ");
+el("teamList").append(p);
+});
+data.results.forEach(r=>{
+let p=document.createElement("p");p.textContent=r;el("results").append(p);
+});
 }
 
-function sell() {
-  let i = Number(document.getElementById("players").value);
-  if (!players[i] || winner < 0) return;
+el("players").onchange=()=>{
+if(highest>0){
+el("players").value=active;
+alert("Finish current auction first");
+}
+};
 
-  teams[winner].purse -= highest;
-
-  results.push(players[i].name + " SOLD to " +
-    teams[winner].name + " for " + highest);
-
-  finish(i);
+function placeBid(){
+if(!el("players").options.length||!el("teams").options.length)return alert("Add player and team first");
+let i=Number(val("players")),j=Number(val("teams")),amount=Number(val("bid"));
+let p=data.players[i],t=data.teams[j];
+if(!p||!t)return;
+if(t.squad.length>=12)return alert("Team full");
+if(!Number.isFinite(amount)||amount<p.base||amount<=highest||amount>t.purse)
+return alert("Invalid bid");
+highest=amount;winner=j;active=i;
+el("current").textContent="₹"+highest+" - "+t.name;
 }
 
-function unsold() {
-  let i = Number(document.getElementById("players").value);
-  if (!players[i] || winner >= 0) return;
-
-  results.push(players[i].name + " - UNSOLD");
-  finish(i);
+function finish(){
+data.players.splice(active,1);
+highest=0;winner=-1;active=-1;
+el("current").textContent="Current Bid: 0";
+el("bid").value="";
+save();render();
 }
 
-function finish(i) {
-  players.splice(i, 1);
-  highest = 0;
-  winner = -1;
-
-  document.getElementById("current").textContent =
-    "Current Bid: 0";
-
-  document.getElementById("results").innerHTML =
-    results.map(r => <p>${r}</p>).join("");
-
-  refresh();
+function sell(){
+if(winner<0)return alert("Place a bid first");
+let t=data.teams[winner],p=data.players[active];
+if(t.squad.length>=12||t.purse<highest)return alert("Invalid team");
+t.purse-=highest;t.squad.push(p.name);
+data.results.push(p.name+" SOLD to "+t.name+" for ₹"+highest);
+finish();
 }
+
+function unsold(){
+if(highest>0)return alert("Bid already placed");
+if(!el("players").options.length)return;
+active=Number(val("players"));
+data.results.push(data.players[active].name+" UNSOLD");
+finish();
+}
+render();
 </script>
 </body>
 </html>

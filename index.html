@@ -1,19 +1,45 @@
-
 <!DOCTYPE html>
 <html>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MPL Tournament Auction</title>
+
 <style>
-body{background:#101827;color:white;font-family:Arial;padding:15px}
-h1,h2{color:gold}
-section{background:#1e293b;padding:15px;margin:15px 0;border-radius:12px}
-input,select,button{padding:10px;margin:5px;border-radius:6px;border:0;max-width:90%}
-button{background:#22c55e;font-weight:bold;cursor:pointer}
-button:disabled{opacity:.5;cursor:not-allowed}
+body{
+  background:#101827;
+  color:white;
+  font-family:Arial;
+  padding:15px;
+}
+h1,h2,h3{color:gold}
+section{
+  background:#1e293b;
+  padding:15px;
+  margin:15px 0;
+  border-radius:12px;
+}
+input,select,button{
+  padding:10px;
+  margin:5px;
+  border-radius:6px;
+  border:0;
+  max-width:90%;
+}
+button{
+  background:#22c55e;
+  font-weight:bold;
+  cursor:pointer;
+}
+button:disabled{
+  opacity:.5;
+  cursor:not-allowed;
+}
+[hidden]{display:none!important}
 </style>
 </head>
+
 <body>
+
 <h1>🏏 MPL Tournament Auction</h1>
 
 <section>
@@ -25,7 +51,23 @@ button:disabled{opacity:.5;cursor:not-allowed}
 <p id="loginStatus">Please login</p>
 </section>
 
+<section>
+<h2>🔴 Live Auction</h2>
+<h3 id="livePlayer">Waiting for bids</h3>
+<h2 id="publicHighest">Current Bid: ₹0</h2>
+
+<h3>Latest Bids</h3>
+<div id="publicBids">Loading...</div>
+
+<h3>Team Purse</h3>
+<div id="publicTeams"></div>
+
+<h3>Player Results</h3>
+<div id="publicResults"></div>
+</section>
+
 <div id="auction" hidden>
+
 <section>
 <h2>Team Registration</h2>
 <input id="team" placeholder="Team Name">
@@ -45,47 +87,74 @@ button:disabled{opacity:.5;cursor:not-allowed}
 </section>
 
 <section>
-<h2>Live Auction</h2>
+<h2>Admin Auction Control</h2>
+
 <select id="players"></select>
 <select id="teams"></select>
+
 <input id="bid" type="number" placeholder="Bid Amount">
+
 <button onclick="placeBid()">Place Bid</button>
-<h2 id="current">Current Bid: 0</h2>
+
+<h2 id="current">Current Bid: ₹0</h2>
+
 <button onclick="sell()">SOLD</button>
 <button onclick="unsold()">UNSOLD</button>
 </section>
 
-<section>
-<h2>Results</h2>
-<div id="results"></div>
-</section>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
 <script>
 const supabaseUrl =
 "https://ytywtfipzdpmqbyzgsho.supabase.co";
+
 const supabaseKey =
 "sb_publishable_rRSpwVFhwn12EAvMLXOtUg_USJxdpMF";
 
-const db = supabase.createClient(supabaseUrl,supabaseKey);
+const db = supabase.createClient(
+  supabaseUrl,
+  supabaseKey
+);
+
+const ADMIN = "ps.prashanthp@gmail.com";
+
 const el = id => document.getElementById(id);
 const val = id => el(id).value.trim();
 
-let teams=[], players=[], bids=[];
-let highest=0, winner=null, active=null;
+let teams = [];
+let players = [];
+let bids = [];
+let isAdmin = false;
+let busy = false;
+let refreshing = false;
 
 function check(error){
   if(error) throw new Error(error.message);
 }
 
+function line(container, text){
+  const p = document.createElement("p");
+  p.textContent = text;
+  el(container).append(p);
+}
+
 async function login(){
-  const {error}=await db.auth.signInWithPassword({
-    email:val("email"),
-    password:el("password").value
-  });
-  if(error)return alert(error.message);
-  el("password").value="";
+  const {data,error} =
+    await db.auth.signInWithPassword({
+      email:val("email"),
+      password:el("password").value
+    });
+
+  if(error) return alert(error.message);
+
+  if(data.user.email.toLowerCase() !== ADMIN){
+    await db.auth.signOut();
+    return alert("Admin access only");
+  }
+
+  el("password").value = "";
   await start();
 }
 
@@ -95,154 +164,366 @@ async function logout(){
 }
 
 async function start(){
-  const {data}=await db.auth.getSession();
-  if(!data.session)return;
-  el("loginStatus").textContent="Logged in";
-  el("auction").hidden=false;
+  const {data} = await db.auth.getSession();
+
+  isAdmin = !!data.session &&
+    data.session.user.email?.toLowerCase() === ADMIN;
+
+  el("auction").hidden = !isAdmin;
+
+  el("loginStatus").textContent =
+    isAdmin ? "Admin Logged in" : "Public Viewer";
+
   await load();
+}
+
+function teamName(id){
+  return teams.find(
+    t => String(t.id) === String(id)
+  )?.name || "-";
+}
+
+function playerName(id){
+  return players.find(
+    p => String(p.id) === String(id)
+  )?.name || "-";
+}
+
+function pendingBids(){
+  return bids.filter(b =>
+    players.some(p =>
+      String(p.id) === String(b.player_id) &&
+      p.status === "pending"
+    )
+  );
+}
+
+function highestBid(playerId){
+  return bids.filter(b =>
+    String(b.player_id) === String(playerId)
+  ).sort((a,b) =>
+    Number(b.amount) - Number(a.amount)
+  )[0];
 }
 
 async function load(){
+  if(refreshing) return;
+  refreshing = true;
+
   try{
-    const t=await db.from("teams").select("*").order("id");
-    const p=await db.from("players").select("*").order("id");
-    const b=await db.from("bids").select("*").order("id");
-    check(t.error);check(p.error);check(b.error);
-    teams=t.data;players=p.data;bids=b.data;
-    render();
-  }catch(e){alert(e.message);}
+    const [t,p,b] = await Promise.all([
+      db.from("teams").select("*").order("id"),
+      db.from("players").select("*").order("id"),
+      db.from("bids").select("*").order("id",{
+        ascending:false
+      })
+    ]);
+
+    check(t.error);
+    check(p.error);
+    check(b.error);
+
+    teams = t.data;
+    players = p.data;
+    bids = b.data;
+
+    renderPublic();
+
+    if(isAdmin) renderAdmin();
+
+  }catch(e){
+    el("publicBids").textContent =
+      "Load error: " + e.message;
+  }finally{
+    refreshing = false;
+  }
 }
 
-function render(){
-  el("teams").replaceChildren();
+function renderPublic(){
+  el("publicBids").replaceChildren();
+  el("publicTeams").replaceChildren();
+  el("publicResults").replaceChildren();
+
+  const live = pendingBids()[0];
+  const top = live ? highestBid(live.player_id) : null;
+
+  el("livePlayer").textContent = top
+    ? "Player: " + playerName(top.player_id)
+    : "Waiting for bids";
+
+  el("publicHighest").textContent = top
+    ? "Current Bid: ₹" + top.amount +
+      " | " + teamName(top.team_id)
+    : "Current Bid: ₹0";
+
+  if(!bids.length){
+    line("publicBids","No bids yet");
+  }
+
+  bids.slice(0,10).forEach(b=>{
+    line("publicBids",
+      playerName(b.player_id) + " | " +
+      teamName(b.team_id) + " | ₹" + b.amount
+    );
+  });
+
+  teams.forEach(t=>{
+    const count = players.filter(p =>
+      p.status === "sold" &&
+      String(p.team_id) === String(t.id)
+    ).length;
+
+    line("publicTeams",
+      t.name + " | Purse: ₹" + t.purse +
+      " | Players: " + count + "/9"
+    );
+  });
+
+  players.filter(p =>
+    p.status === "sold" || p.status === "unsold"
+  ).forEach(p=>{
+    line("publicResults",
+      p.name + " | " + p.status +
+      (p.status === "sold"
+        ? " | " + teamName(p.team_id) +
+          " | ₹" + p.sold_price
+        : "")
+    );
+  });
+}
+
+function renderAdmin(){
+  const oldPlayer = val("players");
+  const oldTeam = val("teams");
+
   el("players").replaceChildren();
+  el("teams").replaceChildren();
   el("teamList").replaceChildren();
-  el("results").replaceChildren();
 
   teams.forEach(t=>{
     el("teams").add(new Option(t.name,t.id));
-    const p=document.createElement("p");
-    p.textContent=t.name+
-      " | Owner: "+(t.owner||"-")+
-      " | Icons: "+(t.icon1||"-")+", "+(t.icon2||"-")+
-      " | Purse: ₹"+t.purse;
-    el("teamList").append(p);
+
+    line("teamList",
+      t.name + " | Owner: " + (t.owner || "-") +
+      " | Icons: " + (t.icon1 || "-") +
+      ", " + (t.icon2 || "-") +
+      " | Purse: ₹" + t.purse
+    );
   });
 
-  players.forEach(p=>{
-    if(!p.status||p.status==="pending"){
-      el("players").add(
-        new Option(p.name+" ₹"+p.base_price,p.id)
-      );
-    }else{
-      const r=document.createElement("p");
-      const t=teams.find(t=>String(t.id)===String(p.team_id));
-      r.textContent=p.name+" | "+p.status+
-        (t?" | "+t.name+" ₹"+p.sold_price:"");
-      el("results").append(r);
-    }
-  });
+  players.filter(p=>p.status==="pending")
+    .forEach(p=>{
+      el("players").add(new Option(
+        p.name + " | ₹" + p.base_price,p.id
+      ));
+    });
+
+  if([...el("players").options].some(
+    o=>o.value===oldPlayer
+  )) el("players").value=oldPlayer;
+
+  if([...el("teams").options].some(
+    o=>o.value===oldTeam
+  )) el("teams").value=oldTeam;
+
+  const live = pendingBids()[0];
+
+  if(live){
+    el("players").value=String(live.player_id);
+  }
+
+  updateCurrent();
+}
+
+function updateCurrent(){
+  const b=highestBid(val("players"));
+
+  el("current").textContent=b
+    ? "Current Bid: ₹" + b.amount +
+      " | " + teamName(b.team_id)
+    : "Current Bid: ₹0";
 }
 
 async function addTeam(){
-  const name=val("team"),owner=val("owner"),
-    icon1=val("icon1"),icon2=val("icon2"),
-    purse=Number(val("purse"));
-  if(!name||!owner||!icon1||!icon2||
-     !Number.isFinite(purse)||purse<=0)
+  if(!isAdmin || busy) return;
+
+  const name=val("team");
+  const owner=val("owner");
+  const icon1=val("icon1");
+  const icon2=val("icon2");
+  const purse=Number(val("purse"));
+
+  if(!name || !owner || !icon1 || !icon2 ||
+     !Number.isFinite(purse) || purse<=0)
     return alert("Fill all details");
 
-  const {error}=await db.from("teams")
-    .insert({name,owner,icon1,icon2,purse});
-  if(error)return alert(error.message);
-  ["team","owner","icon1","icon2"]
-    .forEach(i=>el(i).value="");
-  await load();
+  busy=true;
+
+  try{
+    const {error}=await db.from("teams")
+      .insert({name,owner,icon1,icon2,purse});
+
+    check(error);
+
+    ["team","owner","icon1","icon2"]
+      .forEach(i=>el(i).value="");
+
+    await load();
+  }catch(e){alert(e.message);}
+  finally{busy=false;}
 }
 
 async function addPlayer(){
-  const name=val("player"),base_price=Number(val("base"));
-  if(!name||!Number.isFinite(base_price)||base_price<=0)
+  if(!isAdmin || busy) return;
+
+  const name=val("player");
+  const base_price=Number(val("base"));
+
+  if(!name || !Number.isFinite(base_price) ||
+     base_price<=0)
     return alert("Enter valid details");
 
-  const {error}=await db.from("players")
-    .insert({name,base_price,status:"pending"});
-  if(error)return alert(error.message);
-  el("player").value="";el("base").value="";
-  await load();
+  busy=true;
+
+  try{
+    const {error}=await db.from("players")
+      .insert({name,base_price,status:"pending"});
+
+    check(error);
+
+    el("player").value="";
+    el("base").value="";
+
+    await load();
+  }catch(e){alert(e.message);}
+  finally{busy=false;}
 }
 
 async function placeBid(){
-  const p=players.find(p=>String(p.id)===val("players"));
-  const t=teams.find(t=>String(t.id)===val("teams"));
+  if(!isAdmin || busy) return;
+
+  const p=players.find(
+    p=>String(p.id)===val("players")
+  );
+
+  const t=teams.find(
+    t=>String(t.id)===val("teams")
+  );
+
   const amount=Number(val("bid"));
-  if(!p||!t)return alert("Select player and team");
-  if(active!==null&&active!==p.id)
+
+  if(!p || !t) return alert("Select player and team");
+
+  const live=pendingBids()[0];
+
+  if(live && String(live.player_id)!==String(p.id))
     return alert("Finish current auction first");
 
-  const last=bids.filter(b=>String(b.player_id)===String(p.id))
-    .sort((a,b)=>Number(b.amount)-Number(a.amount))[0];
+  const last=highestBid(p.id);
 
-  if(!Number.isFinite(amount)||amount<Number(p.base_price)||
-    amount>Number(t.purse)||(last&&amount<=Number(last.amount)))
+  if(!Number.isFinite(amount) ||
+     amount<Number(p.base_price) ||
+     amount>Number(t.purse) ||
+     (last && amount<=Number(last.amount)))
     return alert("Invalid bid");
 
   const count=players.filter(x=>
-    x.status==="sold"&&String(x.team_id)===String(t.id)
+    x.status==="sold" &&
+    String(x.team_id)===String(t.id)
   ).length;
-  if(count>=9)return alert("Team full");
 
-  const {error}=await db.from("bids")
-    .insert({player_id:p.id,team_id:t.id,amount});
-  if(error)return alert(error.message);
+  if(count>=9) return alert("Team full");
 
-  active=p.id;winner=t.id;highest=amount;
-  el("current").textContent="₹"+amount+" - "+t.name;
-  await load();
-  el("players").value=String(active);
+  busy=true;
+
+  try{
+    const {error}=await db.from("bids")
+      .insert({
+        player_id:p.id,
+        team_id:t.id,
+        amount
+      });
+
+    check(error);
+    el("bid").value="";
+    await load();
+  }catch(e){alert(e.message);}
+  finally{busy=false;}
 }
 
 async function sell(){
-  if(winner===null)return alert("Place a bid first");
-  const t=teams.find(t=>String(t.id)===String(winner));
-  if(!t||Number(t.purse)<highest)
+  if(!isAdmin || busy) return;
+
+  const p=players.find(
+    p=>String(p.id)===val("players")
+  );
+
+  if(!p) return alert("Select player");
+
+  const b=highestBid(p.id);
+  if(!b) return alert("Place a bid first");
+
+  const t=teams.find(
+    t=>String(t.id)===String(b.team_id)
+  );
+
+  if(!t || Number(t.purse)<Number(b.amount))
     return alert("Invalid purse");
 
-  const r=await db.from("players").update({
-    status:"sold",team_id:winner,sold_price:highest
-  }).eq("id",active);
-  if(r.error)return alert(r.error.message);
+  if(!confirm("Sell to "+t.name+" for ₹"+b.amount+"?"))
+    return;
 
-  const u=await db.from("teams").update({
-    purse:Number(t.purse)-highest
-  }).eq("id",winner);
-  if(u.error)return alert("Purse update failed: "+u.error.message);
-  await resetAuction();
+  busy=true;
+
+  try{
+    const r=await db.from("players").update({
+      status:"sold",
+      team_id:t.id,
+      sold_price:b.amount
+    }).eq("id",p.id);
+
+    check(r.error);
+
+    const u=await db.from("teams").update({
+      purse:Number(t.purse)-Number(b.amount)
+    }).eq("id",t.id);
+
+    check(u.error);
+    await load();
+
+  }catch(e){
+    alert("Check player and purse before retrying: "+e.message);
+  }finally{busy=false;}
 }
 
 async function unsold(){
-  if(active!==null)return alert("Bid already placed");
-  if(!val("players"))return;
-  const {error}=await db.from("players")
-    .update({status:"unsold"}).eq("id",val("players"));
-  if(error)return alert(error.message);
-  await resetAuction();
+  if(!isAdmin || busy) return;
+
+  const id=val("players");
+  if(!id) return;
+
+  if(highestBid(id))
+    return alert("Bid already placed");
+
+  busy=true;
+
+  try{
+    const {error}=await db.from("players")
+      .update({status:"unsold"})
+      .eq("id",id);
+
+    check(error);
+    await load();
+
+  }catch(e){alert(e.message);}
+  finally{busy=false;}
 }
 
-async function resetAuction(){
-  highest=0;winner=null;active=null;
-  el("current").textContent="Current Bid: 0";
-  el("bid").value="";
-  await load();
-}
+el("players").onchange=updateCurrent;
 
-el("players").onchange=()=>{
-  if(active!==null){
-    el("players").value=String(active);
-    alert("Finish current auction first");
-  }
-};
 start();
+setInterval(load,5000);
 </script>
+
 </body>
 </html>
